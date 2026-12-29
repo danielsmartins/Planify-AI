@@ -1,8 +1,8 @@
 'use client';
 
-import { useTransition } from 'react';
+import { useState, useTransition } from 'react';
 import { addSubscription, deleteSubscription, toggleSubscriptionStatus } from '@/app/subscriptions/actions';
-import { Trash2, Plus, CalendarClock, Ban, CheckCircle2, RotateCcw } from 'lucide-react';
+import { Trash2, Plus, CalendarClock, Ban, CheckCircle2, RotateCcw, CreditCard, Wallet } from 'lucide-react';
 
 interface SubscriptionProps {
   id: string;
@@ -34,10 +34,25 @@ export function SubscriptionClient({
   creditCards: OptionProps[]
 }) {
   const [isPending, startTransition] = useTransition();
+  const [selectedCardId, setSelectedCardId] = useState('');
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const handleAdd = (formData: FormData) => {
-    startTransition(() => {
-      addSubscription(formData);
+  const handleAdd = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const formData = new FormData(form);
+    setFormError(null);
+
+    startTransition(async () => {
+      const res = await addSubscription(formData);
+      if (res?.error) {
+        setFormError(res.error);
+      } else {
+        form.reset();
+        setSelectedCardId('');
+        setSelectedAccountId('');
+      }
     });
   };
 
@@ -97,6 +112,12 @@ export function SubscriptionClient({
               {subscriptions.map((sub) => {
                 const isCanceled = sub.status === 'canceled';
                 const nextDate = new Date(sub.nextBillingDate);
+                const linkedCard = sub.creditCardId
+                  ? creditCards.find(c => c.id === sub.creditCardId)
+                  : undefined;
+                const linkedAccount = !linkedCard && sub.accountId
+                  ? accounts.find(a => a.id === sub.accountId)
+                  : undefined;
                 
                 return (
                   <div key={sub.id} className={`glass-panel p-5 rounded-2xl flex flex-col gap-4 relative overflow-hidden transition-all ${isCanceled ? 'opacity-60 grayscale' : 'hover:-translate-y-1 hover:shadow-xl'}`}>
@@ -113,6 +134,21 @@ export function SubscriptionClient({
                           )}
                         </div>
                         <p className="text-xs text-slate-400">{sub.category} • Cobrança {sub.billingCycle === 'monthly' ? 'Mensal' : 'Anual'}</p>
+                        {(linkedCard || linkedAccount) && (
+                          <span className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-neutral-900 border border-neutral-800 text-[10px] text-neutral-300 font-medium">
+                            {linkedCard ? (
+                              <>
+                                <CreditCard size={11} className="text-violet-400" />
+                                Crédito: {linkedCard.name}
+                              </>
+                            ) : (
+                              <>
+                                <Wallet size={11} className="text-emerald-400" />
+                                {linkedAccount?.name}
+                              </>
+                            )}
+                          </span>
+                        )}
                       </div>
                       
                       <div className="flex items-center gap-1">
@@ -160,8 +196,14 @@ export function SubscriptionClient({
 
         <div className="glass-panel p-6 rounded-2xl h-max">
           <h3 className="text-lg font-bold mb-4">Adicionar Serviço</h3>
+
+          {formError && (
+            <div className="mb-4 rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-400">
+              {formError}
+            </div>
+          )}
           
-          <form action={handleAdd} className="flex flex-col gap-4">
+          <form onSubmit={handleAdd} className="flex flex-col gap-4">
             <div>
               <label className="block text-sm text-slate-300 mb-1">Nome do Serviço</label>
               <input type="text" name="name" required placeholder="Ex: Netflix" className="w-full bg-slate-900/50 border border-slate-700/50 rounded-xl px-3 py-2 text-sm text-slate-100 focus:border-brand focus:outline-none transition-colors" />
@@ -201,7 +243,15 @@ export function SubscriptionClient({
               <div className="space-y-3">
                 {creditCards.length > 0 && (
                   <div>
-                    <select name="creditCardId" defaultValue="" className="w-full bg-slate-900/50 border border-slate-700/50 rounded-xl px-3 py-2 text-sm text-slate-100 focus:border-brand focus:outline-none transition-colors">
+                    <select
+                      name="creditCardId"
+                      value={selectedCardId}
+                      onChange={(e) => {
+                        setSelectedCardId(e.target.value);
+                        if (e.target.value) setSelectedAccountId('');
+                      }}
+                      className="w-full bg-slate-900/50 border border-slate-700/50 rounded-xl px-3 py-2 text-sm text-slate-100 focus:border-brand focus:outline-none transition-colors"
+                    >
                       <option value="">Nenhum Cartão de Crédito</option>
                       {creditCards.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                     </select>
@@ -210,7 +260,15 @@ export function SubscriptionClient({
 
                 {accounts.length > 0 && (
                   <div>
-                    <select name="accountId" defaultValue="" className="w-full bg-slate-900/50 border border-slate-700/50 rounded-xl px-3 py-2 text-sm text-slate-100 focus:border-brand focus:outline-none transition-colors">
+                    <select
+                      name="accountId"
+                      value={selectedAccountId}
+                      onChange={(e) => {
+                        setSelectedAccountId(e.target.value);
+                        if (e.target.value) setSelectedCardId('');
+                      }}
+                      className="w-full bg-slate-900/50 border border-slate-700/50 rounded-xl px-3 py-2 text-sm text-slate-100 focus:border-brand focus:outline-none transition-colors"
+                    >
                       <option value="">Nenhuma Conta (Débito Automático)</option>
                       {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                     </select>

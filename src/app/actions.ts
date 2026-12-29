@@ -9,7 +9,13 @@ import { extractFinancialData } from '@/lib/gemini';
 import { transactionSchema, installmentPurchaseSchema, onboardingSchema } from '@/lib/validations';
 import type { z } from 'zod';
 
-import { calculateCreditCardDate as calcCCDate } from '@/lib/credit-card-helpers';
+import { cookies } from 'next/headers';
+import {
+  calculateCreditCardDate as calcCCDate,
+  parseCreditCardDateMode,
+  CARD_VIEW_MODE_COOKIE,
+  type CreditCardDateMode,
+} from '@/lib/credit-card-helpers';
 
 export async function calculateCreditCardDate(baseDate: Date, closingDay: number, dueDay: number): Promise<Date> {
   return calcCCDate(baseDate, closingDay, dueDay);
@@ -511,4 +517,26 @@ export async function skipOnboarding() {
     console.error('Erro ao pular o onboarding:', e);
     return { error: 'Erro ao pular o passo a passo.' };
   }
+}
+
+export async function setCardViewMode(mode: CreditCardDateMode) {
+  const session = await getSession();
+  if (!session) return { error: 'Not authenticated' };
+
+  const validMode = parseCreditCardDateMode(mode);
+  if (!validMode) {
+    return { error: 'Modo de visualização inválido.' };
+  }
+
+  const cookieStore = await cookies();
+  cookieStore.set(CARD_VIEW_MODE_COOKIE, validMode, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 365,
+  });
+
+  revalidatePath('/');
+  return { success: true, mode: validMode };
 }

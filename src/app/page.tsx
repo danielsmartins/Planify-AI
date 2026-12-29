@@ -10,7 +10,17 @@ import { AiAdvisor } from '@/components/dashboard/AiAdvisor';
 import { LandingPage } from '@/components/layout/LandingPage';
 import { processAutoPayments } from '@/lib/auto-pay';
 import { processPendingSubscriptions } from '@/lib/subscriptions-billing';
-import { getTxDueDate, getInvoiceKey } from '@/lib/credit-card-helpers';
+import { cookies } from 'next/headers';
+import {
+  calculateCreditCardDate,
+  getTxDueDate,
+  getInvoiceKey,
+  getTransactionAccountingDate,
+  parseCreditCardDateMode,
+  DEFAULT_CARD_DATE_MODE,
+  CARD_VIEW_MODE_COOKIE,
+  type CreditCardDateMode,
+} from '@/lib/credit-card-helpers';
 import { generateTelegramLinkToken } from '@/lib/telegram-auth';
 
 export const dynamic = 'force-dynamic';
@@ -45,6 +55,17 @@ export default async function Home({
   const monthStr = typeof params.month === 'string' ? params.month : defaultMonthStr;
   const planned = params.planned === 'true';
 
+  const cookieStore = await cookies();
+  const paramCardMode = parseCreditCardDateMode(params.cardMode);
+  const cookieCardMode = parseCreditCardDateMode(cookieStore.get(CARD_VIEW_MODE_COOKIE)?.value);
+  const cardViewMode: CreditCardDateMode = paramCardMode ?? cookieCardMode ?? DEFAULT_CARD_DATE_MODE;
+
+  const cardViewModeLabels: Record<CreditCardDateMode, string> = {
+    closing: 'mês de fechamento da fatura',
+    due: 'mês de vencimento da fatura',
+    purchase: 'data da compra',
+  };
+
   const [yearStr, monthIndexStr] = monthStr.split('-');
   const year = parseInt(yearStr);
   const monthIndex = parseInt(monthIndexStr) - 1;
@@ -52,16 +73,35 @@ export default async function Home({
   const startOfMonth = new Date(year, monthIndex, 1);
   const endOfMonth = new Date(year, monthIndex + 1, 0, 23, 59, 59, 999);
 
-  // Buscar todas as transações do usuário (confirmadas e pendentes) de uma vez só
-  const allUserTransactions = await db.select()
-    .from(transactions)
-    .where(eq(transactions.userId, session.user.id))
-    .orderBy(desc(transactions.createdAt));
+  // Buscar dados necessários em paralelo
+  const [allUserTransactions, userAccounts, userCategories, userCards, userSubscriptions] = await Promise.all([
+    db.select()
+      .from(transactions)
+      .where(eq(transactions.userId, session.user.id))
+      .orderBy(desc(transactions.createdAt)),
+    db.select().from(accounts).where(eq(accounts.userId, session.user.id)),
+    db.select().from(categories).where(eq(categories.userId, session.user.id)),
+    db.select().from(creditCards).where(eq(creditCards.userId, session.user.id)),
+    db.select().from(subscriptions).where(and(
+      eq(subscriptions.userId, session.user.id),
+      eq(subscriptions.status, 'active')
+    )),
+  ]);
 
-  // Filtrar as transações do mês selecionado
+  const cardMap = new Map(userCards.map(c => [c.id, c]));
+  const getCardDates = (creditCardId?: string | null) => {
+    const card = creditCardId ? cardMap.get(creditCardId) : undefined;
+    return {
+      closingDay: card ? Number(card.closingDay) : 25,
+      dueDay: card ? Number(card.dueDay) : 5,
+    };
+  };
+
+  // Filtrar as transações do mês selecionado pelo critério escolhido para cartões
   const monthTransactions = allUserTransactions.filter(tx => {
-    const txDate = new Date(tx.createdAt);
-    return txDate >= startOfMonth && txDate <= endOfMonth;
+    const { closingDay, dueDay } = getCardDates(tx.creditCardId);
+    const effectiveDate = getTransactionAccountingDate(tx, closingDay, dueDay, cardViewMode);
+    return effectiveDate >= startOfMonth && effectiveDate <= endOfMonth;
   });
 
   const userTransactions = monthTransactions.filter(tx => {
@@ -73,15 +113,6 @@ export default async function Home({
   const invoicePayments = allUserTransactions.filter(
     (tx) => tx.status === 'confirmed' && tx.accountId !== null && tx.creditCardId !== null
   );
-
-  // Buscar contas, categorias, cartões e assinaturas
-  const userAccounts = await db.select().from(accounts).where(eq(accounts.userId, session.user.id));
-  const userCategories = await db.select().from(categories).where(eq(categories.userId, session.user.id));
-  const userCards = await db.select().from(creditCards).where(eq(creditCards.userId, session.user.id));
-  const userSubscriptions = await db.select().from(subscriptions).where(and(
-    eq(subscriptions.userId, session.user.id),
-    eq(subscriptions.status, 'active')
-  ));
 
   // Lógica de projeção de assinaturas para o mês selecionado
   interface ExtendedTransaction {
@@ -97,6 +128,7 @@ export default async function Home({
     accountId: string | null;
     createdAt: Date;
     dueDate?: Date | null;
+    dueDateLabel?: string | null;
     isProjected?: boolean;
     isPendingPayment?: boolean;
   }
@@ -144,6 +176,11 @@ export default async function Home({
           const lastDayOfMonth = monthEnd.getDate();
           const actualDay = Math.min(day, lastDayOfMonth);
           const projectedDate = new Date(tempY, tempM, actualDay, 12, 0, 0);
+          let projectedDueDate: Date | null = null;
+          if (sub.creditCardId && !sub.accountId) {
+            const { closingDay, dueDay } = getCardDates(sub.creditCardId);
+            projectedDueDate = calculateCreditCardDate(projectedDate, closingDay, dueDay);
+          }
 
           allProjectedTxs.push({
             id: `projected-sub-${sub.id}-${tempY}-${tempM}`,
@@ -157,6 +194,7 @@ export default async function Home({
             creditCardId: sub.creditCardId || null,
             accountId: sub.accountId || null,
             createdAt: projectedDate,
+            dueDate: projectedDueDate,
             isProjected: true,
           });
         }
@@ -171,22 +209,26 @@ export default async function Home({
     }
   }
 
-  // As transações projetadas exibidas na lista do mês selecionado são apenas as daquele mês
+  // As transações projetadas exibidas seguem o mesmo critério de data do cartão
   const projectedTxs = allProjectedTxs.filter(tx => {
-    const txDate = new Date(tx.createdAt);
-    return txDate >= startOfMonth && txDate <= endOfMonth;
+    const { closingDay, dueDay } = getCardDates(tx.creditCardId);
+    const effectiveDate = getTransactionAccountingDate(tx, closingDay, dueDay, cardViewMode);
+    return effectiveDate >= startOfMonth && effectiveDate <= endOfMonth;
   });
+
+  const formatCardDueLabel = (dueDate: Date) =>
+    `Venc. ${dueDate.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`;
 
   // Mesclar transações e ordenar por data decrescente
   const allTxs: ExtendedTransaction[] = [
     ...userTransactions.map(tx => {
       let isPendingPayment = false;
+      let dueDateLabel: string | null = null;
       if (tx.type === 'expense' && tx.creditCardId && !tx.accountId) {
-        const card = userCards.find(c => c.id === tx.creditCardId);
-        const closingDay = card ? Number(card.closingDay) : 25;
-        const dueDay = card ? Number(card.dueDay) : 5;
+        const { closingDay, dueDay } = getCardDates(tx.creditCardId);
         const txDueDate = getTxDueDate(tx, closingDay, dueDay);
         const txKey = getInvoiceKey(txDueDate);
+        dueDateLabel = formatCardDueLabel(txDueDate);
 
         const hasPayment = invoicePayments.some(p => {
           if (p.creditCardId !== tx.creditCardId) return false;
@@ -195,9 +237,13 @@ export default async function Home({
         });
         isPendingPayment = !hasPayment;
       }
-      return { ...tx, isProjected: false, isPendingPayment };
+      return { ...tx, dueDateLabel, isProjected: false, isPendingPayment };
     }),
-    ...projectedTxs.map(tx => ({ ...tx, isPendingPayment: false }))
+    ...projectedTxs.map(tx => ({
+      ...tx,
+      dueDateLabel: tx.creditCardId && !tx.accountId && tx.dueDate ? formatCardDueLabel(new Date(tx.dueDate)) : null,
+      isPendingPayment: false,
+    }))
   ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   const latestTransactions = allTxs.slice(0, 10);
@@ -221,9 +267,7 @@ export default async function Home({
         // Despesas planejadas incluem SOMENTE as despesas que ainda NÃO foram pagas
         let isUnpaid = tx.status === 'pending';
         if (tx.creditCardId && !tx.accountId) {
-          const card = userCards.find(c => c.id === tx.creditCardId);
-          const closingDay = card ? Number(card.closingDay) : 25;
-          const dueDay = card ? Number(card.dueDay) : 5;
+          const { closingDay, dueDay } = getCardDates(tx.creditCardId);
           const txDueDate = getTxDueDate(tx, closingDay, dueDay);
           const txKey = getInvoiceKey(txDueDate);
 
@@ -304,7 +348,7 @@ export default async function Home({
       </header>
 
       {/* Dashboard Filters */}
-      <DashboardFilters currentMonth={monthStr} planned={planned} />
+      <DashboardFilters currentMonth={monthStr} planned={planned} cardViewMode={cardViewMode} />
 
       {/* Telegram Link Sub-bar */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between bg-neutral-950 border border-neutral-900 rounded-2xl p-4 mb-8 gap-3">
@@ -366,6 +410,9 @@ export default async function Home({
                 <p className="text-neutral-400 leading-normal">
                   Soma de <strong className="text-neutral-200">todas as despesas</strong> do mês (inclui despesas já pagas, pendentes e projetadas).
                 </p>
+                <p className="text-neutral-500 mt-1.5 leading-normal">
+                  Cartão agrupado por: <strong className="text-neutral-300">{cardViewModeLabels[cardViewMode]}</strong>.
+                </p>
               </div>
             </div>
 
@@ -384,6 +431,9 @@ export default async function Home({
                 </p>
                 <p className="text-neutral-400 leading-normal">
                   Soma apenas das despesas que <strong className="text-white font-medium">ainda não foram pagas</strong> (inclui lançamentos pendentes e assinaturas projetadas).
+                </p>
+                <p className="text-neutral-500 mt-1.5 leading-normal">
+                  Cartão agrupado por: <strong className="text-violet-200">{cardViewModeLabels[cardViewMode]}</strong>.
                 </p>
               </div>
             </div>
@@ -432,6 +482,7 @@ export default async function Home({
                       categoriesList={userCategories}
                       isProjected={tx.isProjected}
                       isPendingPayment={tx.isPendingPayment}
+                      dueDateLabel={tx.dueDateLabel}
                       layout="card"
                     />
                   ))}
@@ -467,6 +518,7 @@ export default async function Home({
                           categoriesList={userCategories}
                           isProjected={tx.isProjected}
                           isPendingPayment={tx.isPendingPayment}
+                          dueDateLabel={tx.dueDateLabel}
                           layout="table"
                         />
                       ))}
