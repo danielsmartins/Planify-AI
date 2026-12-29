@@ -1,7 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createTransaction, createInstallmentPurchase, completeOnboarding } from './actions';
+import { createTransaction, createInstallmentPurchase, completeOnboarding, setCardViewMode } from './actions';
 import { db } from '@/db';
 import { getSession } from '@/lib/auth';
+import { revalidatePath } from 'next/cache';
+
+const mockCookieSet = vi.fn();
+
+vi.mock('next/headers', () => ({
+  cookies: vi.fn(async () => ({
+    set: mockCookieSet,
+  })),
+}));
 
 vi.mock('@/lib/auth', () => ({
   getSession: vi.fn(),
@@ -102,6 +111,41 @@ describe('Actions Security Validations', () => {
       });
 
       expect(res).toHaveProperty('error');
+    });
+  });
+
+  describe('setCardViewMode', () => {
+    it('rejects unauthenticated requests', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(null);
+
+      const res = await setCardViewMode('due');
+      expect(res).toEqual({ error: 'Not authenticated' });
+      expect(mockCookieSet).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid modes', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
+
+      const res = await setCardViewMode('invalid' as 'closing');
+      expect(res).toEqual({ error: 'Modo de visualização inválido.' });
+      expect(mockCookieSet).not.toHaveBeenCalled();
+    });
+
+    it('persists valid mode in cookie and revalidates home', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
+
+      const res = await setCardViewMode('due');
+      expect(res).toEqual({ success: true, mode: 'due' });
+      expect(mockCookieSet).toHaveBeenCalledWith(
+        'card_view_mode',
+        'due',
+        expect.objectContaining({
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/',
+        })
+      );
+      expect(revalidatePath).toHaveBeenCalledWith('/');
     });
   });
 });

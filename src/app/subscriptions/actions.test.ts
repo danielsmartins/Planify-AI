@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { addSubscription, deleteSubscription, toggleSubscriptionStatus } from './actions';
+import {
+  addSubscription,
+  promoteTransactionToSubscription,
+  deleteSubscription,
+  toggleSubscriptionStatus,
+} from './actions';
 import { db } from '@/db';
 import { getSession } from '@/lib/auth';
 
@@ -96,6 +101,143 @@ describe('Subscriptions Actions Security', () => {
         userId: 'user-123',
         name: 'Netflix',
         amount: '55.9',
+      }));
+    });
+
+    it('rejects subscription when both accountId and creditCardId are provided', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
+
+      const formData = new FormData();
+      formData.append('name', 'Plano Vivo');
+      formData.append('amount', '59.90');
+      formData.append('category', 'Assinaturas');
+      formData.append('billingCycle', 'monthly');
+      formData.append('nextBillingDate', '2027-01-15');
+      formData.append('accountId', '550e8400-e29b-41d4-a716-446655440000');
+      formData.append('creditCardId', '550e8400-e29b-41d4-a716-446655440001');
+
+      const res = await addSubscription(formData);
+      expect(res).toEqual({ error: 'Escolha apenas um cartão de crédito ou uma conta bancária.' });
+    });
+  });
+
+  describe('promoteTransactionToSubscription', () => {
+    const buildFormData = (overrides: Record<string, string> = {}) => {
+      const fd = new FormData();
+      fd.append('name', overrides.name ?? 'Plano Vivo');
+      fd.append('amount', overrides.amount ?? '59.90');
+      fd.append('category', overrides.category ?? 'Telefonia');
+      fd.append('billingCycle', overrides.billingCycle ?? 'monthly');
+      fd.append('nextBillingDate', overrides.nextBillingDate ?? '2027-01-20');
+      fd.append('color', overrides.color ?? '#8b5cf6');
+      return fd;
+    };
+
+    it('returns unauthorized when session is null', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(null);
+      const res = await promoteTransactionToSubscription('tx-1', buildFormData());
+      expect(res).toEqual({ error: 'Não autorizado' });
+    });
+
+    it('rejects when transaction is not found or not owned by user', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
+      const whereTx = vi.fn().mockResolvedValueOnce([]);
+      vi.mocked(db.select).mockReturnValueOnce({ from: vi.fn().mockReturnValueOnce({ where: whereTx }) } as unknown as ReturnType<typeof db.select>);
+
+      const res = await promoteTransactionToSubscription('tx-1', buildFormData());
+      expect(res).toEqual({ error: 'Transação não encontrada ou não autorizada.' });
+    });
+
+    it('rejects income transactions and invoice payments', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
+      vi.mocked(db.select).mockReturnValueOnce({
+        from: vi.fn().mockReturnValueOnce({
+          where: vi.fn().mockResolvedValueOnce([{
+            id: 'tx-1',
+            type: 'income',
+            accountId: 'acc-1',
+            creditCardId: null,
+          }]),
+        }),
+      } as unknown as ReturnType<typeof db.select>);
+
+      expect(await promoteTransactionToSubscription('tx-1', buildFormData())).toEqual({
+        error: 'Apenas despesas podem ser adicionadas ao gestor de assinaturas.',
+      });
+
+      vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
+      vi.mocked(db.select).mockReturnValueOnce({
+        from: vi.fn().mockReturnValueOnce({
+          where: vi.fn().mockResolvedValueOnce([{
+            id: 'tx-2',
+            type: 'expense',
+            accountId: 'acc-1',
+            creditCardId: 'card-1',
+          }]),
+        }),
+      } as unknown as ReturnType<typeof db.select>);
+
+      expect(await promoteTransactionToSubscription('tx-2', buildFormData())).toEqual({
+        error: 'Pagamentos de fatura não podem ser transformados em assinatura.',
+      });
+    });
+
+    it('rejects duplicate active subscription with same name', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
+      vi.mocked(db.select)
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValueOnce({
+            where: vi.fn().mockResolvedValueOnce([{
+              id: 'tx-1',
+              type: 'expense',
+              accountId: null,
+              creditCardId: 'card-1',
+            }]),
+          }),
+        } as unknown as ReturnType<typeof db.select>)
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValueOnce({
+            where: vi.fn().mockResolvedValueOnce([{ name: ' plano vivo ' }]),
+          }),
+        } as unknown as ReturnType<typeof db.select>);
+
+      const res = await promoteTransactionToSubscription('tx-1', buildFormData());
+      expect(res).toEqual({ error: 'Já existe uma assinatura ativa com este nome.' });
+    });
+
+    it('creates active credit card subscription from existing expense', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
+      vi.mocked(db.select)
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValueOnce({
+            where: vi.fn().mockResolvedValueOnce([{
+              id: 'tx-1',
+              type: 'expense',
+              accountId: null,
+              creditCardId: 'card-1',
+            }]),
+          }),
+        } as unknown as ReturnType<typeof db.select>)
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValueOnce({
+            where: vi.fn().mockResolvedValueOnce([]),
+          }),
+        } as unknown as ReturnType<typeof db.select>);
+
+      const valuesMock = vi.fn().mockResolvedValueOnce(undefined);
+      vi.mocked(db.insert).mockReturnValueOnce({ values: valuesMock } as unknown as ReturnType<typeof db.insert>);
+
+      const res = await promoteTransactionToSubscription('tx-1', buildFormData());
+      expect(res).toEqual({ success: true });
+      expect(valuesMock).toHaveBeenCalledWith(expect.objectContaining({
+        userId: 'user-123',
+        name: 'Plano Vivo',
+        amount: '59.9',
+        category: 'Telefonia',
+        billingCycle: 'monthly',
+        creditCardId: 'card-1',
+        accountId: null,
+        status: 'active',
       }));
     });
   });

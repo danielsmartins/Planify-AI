@@ -2,6 +2,20 @@
  * Utilitários e helpers para cálculo, agrupamento e navegação de faturas de cartão de crédito
  */
 
+export type CreditCardDateMode = 'closing' | 'due' | 'purchase';
+
+export const DEFAULT_CARD_DATE_MODE: CreditCardDateMode = 'closing';
+export const CARD_VIEW_MODE_COOKIE = 'card_view_mode';
+
+export function parseCreditCardDateMode(
+  value: string | string[] | null | undefined
+): CreditCardDateMode | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (raw === 'closing' || raw === 'due' || raw === 'purchase') {
+    return raw;
+  }
+  return null;
+}
 
 export function calculateCreditCardDate(baseDate: Date, closingDay: number, dueDay: number): Date {
   const resultDate = new Date(baseDate);
@@ -92,5 +106,59 @@ export function getTxDueDate(
     return new Date(t.dueDate);
   }
   return calculateCreditCardDate(new Date(t.createdAt), closingDay, dueDay);
+}
+
+/**
+ * Dada a data de vencimento da fatura, retorna a data de fechamento correspondente.
+ * Quando `dueDay <= closingDay`, o fechamento ocorreu no mês anterior ao vencimento.
+ */
+export function getCardClosingDateFromDueDate(
+  dueDate: Date,
+  closingDay: number,
+  dueDay: number
+): Date {
+  let closingYear = dueDate.getFullYear();
+  let closingMonth = dueDate.getMonth();
+
+  if (dueDay <= closingDay) {
+    closingMonth -= 1;
+    if (closingMonth < 0) {
+      closingMonth = 11;
+      closingYear -= 1;
+    }
+  }
+
+  const daysInClosingMonth = new Date(closingYear, closingMonth + 1, 0).getDate();
+  const actualClosingDay = Math.min(closingDay, daysInClosingMonth);
+
+  return new Date(closingYear, closingMonth, actualClosingDay, 12, 0, 0, 0);
+}
+
+/**
+ * Retorna a data efetiva usada para posicionar uma transação no mês do dashboard.
+ * Compras no cartão (sem débito em conta) seguem o modo escolhido (`closing`, `due` ou `purchase`);
+ * demais transações (conta corrente, receitas e pagamentos de fatura) permanecem em `createdAt`.
+ */
+export function getTransactionAccountingDate(
+  tx: {
+    dueDate?: string | Date | null;
+    createdAt: string | Date;
+    creditCardId?: string | null;
+    accountId?: string | null;
+  },
+  closingDay: number,
+  dueDay: number,
+  mode: CreditCardDateMode = DEFAULT_CARD_DATE_MODE
+): Date {
+  if (!tx.creditCardId || tx.accountId || mode === 'purchase') {
+    return new Date(tx.createdAt);
+  }
+
+  const txDueDate = getTxDueDate(tx, closingDay, dueDay);
+  if (mode === 'due') {
+    return txDueDate;
+  }
+
+  return getCardClosingDateFromDueDate(txDueDate, closingDay, dueDay);
 }
 
