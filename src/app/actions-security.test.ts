@@ -126,7 +126,7 @@ describe('Actions Security Validations', () => {
     it('rejects invalid modes', async () => {
       vi.mocked(getSession).mockResolvedValueOnce(mockSession as unknown as Awaited<ReturnType<typeof getSession>>);
 
-      const res = await setCardViewMode('invalid' as 'closing');
+      const res = await setCardViewMode('invalid' as 'competence');
       expect(res).toEqual({ error: 'Modo de visualização inválido.' });
       expect(mockCookieSet).not.toHaveBeenCalled();
     });

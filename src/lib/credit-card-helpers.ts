@@ -2,17 +2,21 @@
  * Utilitários e helpers para cálculo, agrupamento e navegação de faturas de cartão de crédito
  */
 
-export type CreditCardDateMode = 'closing' | 'due' | 'purchase';
+export type CreditCardDateMode = 'competence' | 'due' | 'purchase';
 
-export const DEFAULT_CARD_DATE_MODE: CreditCardDateMode = 'closing';
+export const DEFAULT_CARD_DATE_MODE: CreditCardDateMode = 'competence';
 export const CARD_VIEW_MODE_COOKIE = 'card_view_mode';
 
 export function parseCreditCardDateMode(
   value: string | string[] | null | undefined
 ): CreditCardDateMode | null {
   const raw = Array.isArray(value) ? value[0] : value;
-  if (raw === 'closing' || raw === 'due' || raw === 'purchase') {
+  if (raw === 'competence' || raw === 'due' || raw === 'purchase') {
     return raw;
+  }
+  // Compatibilidade com cookies/URLs antigos que usavam 'closing'
+  if (raw === 'closing') {
+    return 'competence';
   }
   return null;
 }
@@ -109,34 +113,27 @@ export function getTxDueDate(
 }
 
 /**
- * Dada a data de vencimento da fatura, retorna a data de fechamento correspondente.
- * Quando `dueDay <= closingDay`, o fechamento ocorreu no mês anterior ao vencimento.
+ * Dada a data de vencimento da fatura (`dueDate`), retorna o mês de competência
+ * (sempre 1 mês antes do vencimento), ajustando virada de ano e dias de fim de mês.
  */
-export function getCardClosingDateFromDueDate(
-  dueDate: Date,
-  closingDay: number,
-  dueDay: number
-): Date {
-  let closingYear = dueDate.getFullYear();
-  let closingMonth = dueDate.getMonth();
+export function getCardCompetenceDateFromDueDate(dueDate: Date): Date {
+  let competenceYear = dueDate.getFullYear();
+  let competenceMonth = dueDate.getMonth() - 1;
 
-  if (dueDay <= closingDay) {
-    closingMonth -= 1;
-    if (closingMonth < 0) {
-      closingMonth = 11;
-      closingYear -= 1;
-    }
+  if (competenceMonth < 0) {
+    competenceMonth = 11;
+    competenceYear -= 1;
   }
 
-  const daysInClosingMonth = new Date(closingYear, closingMonth + 1, 0).getDate();
-  const actualClosingDay = Math.min(closingDay, daysInClosingMonth);
+  const daysInCompetenceMonth = new Date(competenceYear, competenceMonth + 1, 0).getDate();
+  const actualDay = Math.min(dueDate.getDate(), daysInCompetenceMonth);
 
-  return new Date(closingYear, closingMonth, actualClosingDay, 12, 0, 0, 0);
+  return new Date(competenceYear, competenceMonth, actualDay, 12, 0, 0, 0);
 }
 
 /**
  * Retorna a data efetiva usada para posicionar uma transação no mês do dashboard.
- * Compras no cartão (sem débito em conta) seguem o modo escolhido (`closing`, `due` ou `purchase`);
+ * Compras no cartão (sem débito em conta) seguem o modo escolhido (`competence`, `due` ou `purchase`);
  * demais transações (conta corrente, receitas e pagamentos de fatura) permanecem em `createdAt`.
  */
 export function getTransactionAccountingDate(
@@ -159,6 +156,6 @@ export function getTransactionAccountingDate(
     return txDueDate;
   }
 
-  return getCardClosingDateFromDueDate(txDueDate, closingDay, dueDay);
+  return getCardCompetenceDateFromDueDate(txDueDate);
 }
 

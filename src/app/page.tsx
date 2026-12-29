@@ -61,7 +61,7 @@ export default async function Home({
   const cardViewMode: CreditCardDateMode = paramCardMode ?? cookieCardMode ?? DEFAULT_CARD_DATE_MODE;
 
   const cardViewModeLabels: Record<CreditCardDateMode, string> = {
-    closing: 'mês de fechamento da fatura',
+    competence: 'competência (mês anterior ao vencimento)',
     due: 'mês de vencimento da fatura',
     purchase: 'data da compra',
   };
