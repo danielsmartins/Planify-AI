@@ -7,7 +7,7 @@ import {
   getTxDueDate,
   getInvoiceDueDateFromKey,
   parseCreditCardDateMode,
-  getCardClosingDateFromDueDate,
+  getCardCompetenceDateFromDueDate,
   getTransactionAccountingDate,
 } from './credit-card-helpers';
 
@@ -97,8 +97,9 @@ describe('credit-card-helpers', () => {
   });
 
   describe('parseCreditCardDateMode', () => {
-    it('accepts valid modes and returns null for invalid values', () => {
-      expect(parseCreditCardDateMode('closing')).toBe('closing');
+    it('accepts valid modes, maps legacy closing to competence, and rejects invalid values', () => {
+      expect(parseCreditCardDateMode('competence')).toBe('competence');
+      expect(parseCreditCardDateMode('closing')).toBe('competence');
       expect(parseCreditCardDateMode('due')).toBe('due');
       expect(parseCreditCardDateMode('purchase')).toBe('purchase');
       expect(parseCreditCardDateMode(['due', 'purchase'])).toBe('due');
@@ -108,41 +109,33 @@ describe('credit-card-helpers', () => {
     });
   });
 
-  describe('getCardClosingDateFromDueDate', () => {
-    it('subtracts one month when dueDay <= closingDay, handling year rollover', () => {
-      const febDue = new Date(2027, 1, 5, 12, 0, 0); // 05/02/2027
-      const janClosing = getCardClosingDateFromDueDate(febDue, 25, 5);
-      expect(janClosing.getFullYear()).toBe(2027);
-      expect(janClosing.getMonth()).toBe(0); // Janeiro
-      expect(janClosing.getDate()).toBe(25);
+  describe('getCardCompetenceDateFromDueDate', () => {
+    it('always subtracts one calendar month from dueDate, handling year rollover', () => {
+      const febDue = new Date(2027, 1, 10, 12, 0, 0); // 10/02/2027
+      const janCompetence = getCardCompetenceDateFromDueDate(febDue);
+      expect(janCompetence.getFullYear()).toBe(2027);
+      expect(janCompetence.getMonth()).toBe(0); // Janeiro
+      expect(janCompetence.getDate()).toBe(10);
 
-      const janDue = new Date(2027, 0, 5, 12, 0, 0); // 05/01/2027
-      const decClosing = getCardClosingDateFromDueDate(janDue, 25, 5);
-      expect(decClosing.getFullYear()).toBe(2026);
-      expect(decClosing.getMonth()).toBe(11); // Dezembro
-      expect(decClosing.getDate()).toBe(25);
+      const janDue = new Date(2027, 0, 12, 12, 0, 0); // 12/01/2027
+      const decCompetence = getCardCompetenceDateFromDueDate(janDue);
+      expect(decCompetence.getFullYear()).toBe(2026);
+      expect(decCompetence.getMonth()).toBe(11); // Dezembro
+      expect(decCompetence.getDate()).toBe(12);
     });
 
-    it('keeps same month when dueDay > closingDay', () => {
-      const augDue = new Date(2026, 7, 12, 12, 0, 0); // 12/08/2026
-      const augClosing = getCardClosingDateFromDueDate(augDue, 5, 12);
-      expect(augClosing.getFullYear()).toBe(2026);
-      expect(augClosing.getMonth()).toBe(7); // Agosto
-      expect(augClosing.getDate()).toBe(5);
-    });
-
-    it('clamps closing day to the last day of shorter months and handles dueDay === closingDay', () => {
+    it('clamps day to the last day of shorter months', () => {
       const marDue = new Date(2026, 2, 31, 12, 0, 0); // 31/03/2026
-      const febClosing = getCardClosingDateFromDueDate(marDue, 31, 31);
-      expect(febClosing.getFullYear()).toBe(2026);
-      expect(febClosing.getMonth()).toBe(1); // Fevereiro
-      expect(febClosing.getDate()).toBe(28);
+      const febCompetence = getCardCompetenceDateFromDueDate(marDue);
+      expect(febCompetence.getFullYear()).toBe(2026);
+      expect(febCompetence.getMonth()).toBe(1); // Fevereiro
+      expect(febCompetence.getDate()).toBe(28);
     });
   });
 
   describe('getTransactionAccountingDate', () => {
-    it('routes a purchase made after closing day to Dec (purchase), Jan (closing), or Feb (due)', () => {
-      // Cartão fecha dia 25, vence dia 05 -> compra em 28/12 vence em 05/02/2027
+    it('routes a purchase made after closing day to Dec (purchase), Jan (competence), or Feb (due)', () => {
+      // Cartão Amazon fecha dia 26, vence dia 10 -> compra em 28/12 vence em 10/02/2027
       const tx = {
         createdAt: new Date(2026, 11, 28, 12, 0, 0),
         dueDate: null,
@@ -150,40 +143,46 @@ describe('credit-card-helpers', () => {
         accountId: null,
       };
 
-      const closingDate = getTransactionAccountingDate(tx, 25, 5, 'closing');
-      expect(getInvoiceKey(closingDate)).toBe('2027-01');
+      const competenceDate = getTransactionAccountingDate(tx, 26, 10, 'competence');
+      expect(getInvoiceKey(competenceDate)).toBe('2027-01');
 
-      const dueDate = getTransactionAccountingDate(tx, 25, 5, 'due');
+      const dueDate = getTransactionAccountingDate(tx, 26, 10, 'due');
       expect(getInvoiceKey(dueDate)).toBe('2027-02');
 
-      const purchaseDate = getTransactionAccountingDate(tx, 25, 5, 'purchase');
+      const purchaseDate = getTransactionAccountingDate(tx, 26, 10, 'purchase');
       expect(getInvoiceKey(purchaseDate)).toBe('2026-12');
     });
 
-    it('keeps a purchase made before closing day in Dec (closing) and Jan (due)', () => {
-      const tx = {
-        createdAt: new Date(2026, 11, 10, 12, 0, 0),
-        dueDate: new Date(2027, 0, 5, 12, 0, 0),
+    it('places cards due in Jan into Dec (competence) regardless of closingDay vs dueDay', () => {
+      // Amazon (fecha 26, vence 10)
+      const amazonTx = {
+        createdAt: new Date(2026, 11, 2, 12, 0, 0),
+        dueDate: new Date(2027, 0, 10, 12, 0, 0),
         creditCardId: 'card-amazon',
         accountId: null,
       };
-
-      expect(getInvoiceKey(getTransactionAccountingDate(tx, 25, 5, 'closing'))).toBe('2026-12');
-      expect(getInvoiceKey(getTransactionAccountingDate(tx, 25, 5, 'due'))).toBe('2027-01');
-      expect(getInvoiceKey(getTransactionAccountingDate(tx, 25, 5, 'purchase'))).toBe('2026-12');
-    });
-
-    it('uses same month for closing and due when dueDay > closingDay', () => {
-      const tx = {
-        createdAt: new Date(2026, 6, 18, 12, 0, 0),
-        dueDate: new Date(2026, 7, 12, 12, 0, 0),
+      // Nubank (fecha 5, vence 12 -> dueDay > closingDay)
+      const nubankTx = {
+        createdAt: new Date(2026, 11, 12, 12, 0, 0),
+        dueDate: new Date(2027, 0, 12, 12, 0, 0),
         creditCardId: 'card-nubank',
         accountId: null,
       };
+      // Mercado Pago (fecha 2, vence 7 -> dueDay > closingDay)
+      const mpTx = {
+        createdAt: new Date(2026, 11, 4, 12, 0, 0),
+        dueDate: new Date(2027, 0, 7, 12, 0, 0),
+        creditCardId: 'card-mp',
+        accountId: null,
+      };
 
-      expect(getInvoiceKey(getTransactionAccountingDate(tx, 5, 12, 'closing'))).toBe('2026-08');
-      expect(getInvoiceKey(getTransactionAccountingDate(tx, 5, 12, 'due'))).toBe('2026-08');
-      expect(getInvoiceKey(getTransactionAccountingDate(tx, 5, 12, 'purchase'))).toBe('2026-07');
+      expect(getInvoiceKey(getTransactionAccountingDate(amazonTx, 26, 10, 'competence'))).toBe('2026-12');
+      expect(getInvoiceKey(getTransactionAccountingDate(nubankTx, 5, 12, 'competence'))).toBe('2026-12');
+      expect(getInvoiceKey(getTransactionAccountingDate(mpTx, 2, 7, 'competence'))).toBe('2026-12');
+
+      expect(getInvoiceKey(getTransactionAccountingDate(amazonTx, 26, 10, 'due'))).toBe('2027-01');
+      expect(getInvoiceKey(getTransactionAccountingDate(nubankTx, 5, 12, 'due'))).toBe('2027-01');
+      expect(getInvoiceKey(getTransactionAccountingDate(mpTx, 2, 7, 'due'))).toBe('2027-01');
     });
 
     it('always keeps non-card transactions and invoice payments on createdAt', () => {
@@ -200,7 +199,7 @@ describe('credit-card-helpers', () => {
         accountId: 'acc-1',
       };
 
-      for (const mode of ['closing', 'due', 'purchase'] as const) {
+      for (const mode of ['competence', 'due', 'purchase'] as const) {
         expect(getInvoiceKey(getTransactionAccountingDate(accountTx, 25, 5, mode))).toBe('2026-12');
         expect(getInvoiceKey(getTransactionAccountingDate(invoicePaymentTx, 25, 5, mode))).toBe('2026-12');
       }

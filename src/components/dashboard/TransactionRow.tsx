@@ -548,9 +548,9 @@ interface DashboardFiltersProps {
 
 const CARD_VIEW_MODE_OPTIONS: { value: CreditCardDateMode; label: string; title: string }[] = [
   {
-    value: 'closing',
-    label: 'Fechamento',
-    title: 'Agrupa compras do cartão pelo mês em que a fatura fecha (ex.: compra após o fechamento entra no mês seguinte).',
+    value: 'competence',
+    label: 'Competência',
+    title: 'Agrupa compras do cartão no mês anterior ao vencimento (ideal para quem paga as faturas do início do mês com o salário do mês anterior).',
   },
   {
     value: 'due',

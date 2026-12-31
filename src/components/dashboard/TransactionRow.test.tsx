@@ -232,13 +232,13 @@ describe('DashboardFilters component', () => {
   });
 
   test('renders card view mode selector with active option and persists selection', () => {
-    render(<DashboardFilters currentMonth="2027-01" planned={true} cardViewMode="closing" />);
+    render(<DashboardFilters currentMonth="2027-01" planned={true} cardViewMode="competence" />);
 
-    const closingBtn = screen.getByRole('button', { name: 'Fechamento' });
+    const competenceBtn = screen.getByRole('button', { name: 'Competência' });
     const dueBtn = screen.getByRole('button', { name: 'Vencimento' });
     const purchaseBtn = screen.getByRole('button', { name: 'Compra' });
 
-    expect(closingBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(competenceBtn).toHaveAttribute('aria-pressed', 'true');
     expect(dueBtn).toHaveAttribute('aria-pressed', 'false');
     expect(purchaseBtn).toHaveAttribute('aria-pressed', 'false');
 
